@@ -66,21 +66,37 @@ class ContextBuilder:
         need_compress = len(runs) > keep or estimated > self._config.agent.context_token_budget
         if not need_compress:
             return ContextPayload(full, system, estimated)
+        # 单轮且仅因预算触发时无法压缩（至少保留当前轮），直接返回完整上下文
+        if len(runs) <= 1:
+            return ContextPayload(full, system, estimated)
 
-        keep_ids = {run.id for run in runs[-keep:]} if keep else set()
         by_run: dict[str, list[MessageRecord]] = defaultdict(list)
         for message in messages:
             if message.run_id:
                 by_run[message.run_id].append(message)
 
-        kept = [m for m in messages if m.run_id in keep_ids]
-        old_runs = [r for r in runs if r.id not in keep_ids]
-        summary = self._build_summary(session_id, old_runs, by_run)
+        # 候选窗口：轮数超窗 → 从配置窗口开始；仅预算超限 → 至少把最旧一轮折叠，
+        # 然后逐轮缩小窗口，直到满足预算或只剩最近 1 轮。
+        start_keep = min(keep, len(runs)) if len(runs) > keep else len(runs) - 1
+        chosen = None
+        for candidate_keep in range(max(1, start_keep), 0, -1):
+            compressed_messages, summary = self._compose(
+                session_id, runs, messages, by_run, candidate_keep, system
+            )
+            candidate_est = estimate_tokens(compressed_messages)
+            if candidate_est <= self._config.agent.context_token_budget or candidate_keep == 1:
+                chosen = (
+                    compressed_messages,
+                    summary,
+                    candidate_est,
+                    len(runs) - candidate_keep,
+                    candidate_keep,
+                )
+                break
+        if chosen is None:  # 理论不可达（candidate_keep==1 必选），兜底为完整上下文
+            return ContextPayload(full, system, estimated)
 
-        compressed_messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": f"[历史摘要]\n{summary}"},
-        ] + [self._engine.map_message(m) for m in kept]
+        compressed_messages, summary, compressed_est, old_count, kept_count = chosen
         if self._tracer is not None and run_id:
             self._tracer.event(
                 session_id,
@@ -89,18 +105,37 @@ class ContextBuilder:
                 "compression",
                 {
                     "before_tokens": estimated,
-                    "after_tokens": estimate_tokens(compressed_messages),
-                    "old_runs_summarized": len(old_runs),
-                    "kept_runs": len(keep_ids),
+                    "after_tokens": compressed_est,
+                    "old_runs_summarized": old_count,
+                    "kept_runs": kept_count,
                 },
             )
         return ContextPayload(
             messages=compressed_messages,
             system_prompt=system,
-            estimated_tokens=estimate_tokens(compressed_messages),
+            estimated_tokens=compressed_est,
             compressed=True,
             summary_preview=summary,
         )
+
+    def _compose(
+        self,
+        session_id: str,
+        runs: list,
+        messages: list[MessageRecord],
+        by_run: dict[str, list[MessageRecord]],
+        keep_count: int,
+        system: str,
+    ) -> tuple[list[dict], str]:
+        keep_ids = {run.id for run in runs[-keep_count:]} if keep_count else set()
+        kept = [m for m in messages if m.run_id in keep_ids]
+        old_runs = [r for r in runs if r.id not in keep_ids]
+        summary = self._build_summary(session_id, old_runs, by_run)
+        compressed_messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": f"[历史摘要]\n{summary}"},
+        ] + [self._engine.map_message(m) for m in kept]
+        return compressed_messages, summary
 
     def _build_summary(
         self,
