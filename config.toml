@@ -1,0 +1,22 @@
+[server]
+host = "127.0.0.1"
+port = 8000
+
+[llm]
+provider = "deepseek"                                  # deepseek | openai | custom
+deepseek_base_url = "https://api.deepseek.com/v1"
+deepseek_model = "deepseek-v4-flash"                   # 固定模型
+llm_timeout_seconds = 60
+llm_temperature = 0.0
+
+[agent]
+max_tool_rounds_per_run = 5                            # 单请求工具循环上限
+context_keep_turns = 6                                 # 完整保留最近轮数
+context_token_budget = 8000                            # 压缩触发预算（估算 token）
+tool_result_max_chars = 2000                           # 工具结果截断阈值
+tool_timeout_seconds = 10                              # 单次工具执行超时
+
+[storage]
+db_path = "data/agent.db"
+log_file = "logs/agent.log"
+log_level = "INFO"

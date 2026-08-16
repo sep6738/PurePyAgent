@@ -1,0 +1,11 @@
+.venv/
+.uv-bootstrap/
+.uv-cache/
+.pip-cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+data/
+logs/
+.env
