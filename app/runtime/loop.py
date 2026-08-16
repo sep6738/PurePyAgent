@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from typing import Callable
 from uuid import uuid4
 
 from app.config import AppConfig
@@ -46,7 +47,7 @@ class AgentLoop:
         self,
         repo: Repo,
         registry: ToolRegistry,
-        llm: LLMAdapter,
+        llm: LLMAdapter | Callable[[], LLMAdapter],
         engine: DecisionEngine,
         config: AppConfig,
         tracer: Tracer | None = None,
@@ -197,8 +198,9 @@ class AgentLoop:
     # ---------- 内部步骤 ----------
 
     def _call_llm(self, messages: list[dict], extra_payload: dict) -> LLMResponse:
+        llm = self._llm() if callable(self._llm) else self._llm
         try:
-            return self._llm.chat(
+            return llm.chat(
                 messages,
                 tools=extra_payload.get("tools"),
                 temperature=self._config.llm.llm_temperature,
