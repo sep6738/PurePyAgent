@@ -16,6 +16,9 @@ context_token_budget = 8000                            # 压缩触发预算（�
 tool_result_max_chars = 2000                           # 工具结果截断阈值
 tool_timeout_seconds = 10                              # 单次工具执行超时
 
+[runtime]
+engine = "native"                                     # 本分支默认：native（OpenAI function calling）；main 分支为 text
+
 [storage]
 db_path = "data/agent.db"
 log_file = "logs/agent.log"

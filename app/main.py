@@ -20,6 +20,7 @@ from app.config import AppConfig, load_config
 from app.errors import AgentError, ConfigError
 from app.llm.adapters import build_adapter
 from app.runtime.engine import DecisionEngine
+from app.runtime.function_engine import FunctionCallingEngine
 from app.runtime.loop import AgentLoop
 from app.runtime.registry import ToolRegistry
 from app.runtime.session import SessionManager
@@ -56,7 +57,8 @@ def create_app(
     tracer = Tracer(repo, logger)
     registry = _build_registry()
     sessions = SessionManager(repo)
-    engine = engine or TextProtocolEngine()
+    if engine is None:
+        engine = FunctionCallingEngine() if cfg.engine == "native" else TextProtocolEngine()
 
     built_llm = llm
 

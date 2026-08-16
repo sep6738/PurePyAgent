@@ -145,10 +145,7 @@ class AgentLoop:
                     session_id,
                     run_id,
                     "user",
-                    (
-                        "[系统提示] 你的输出无法解析，请严格按照 THOUGHT/TOOL/ANSWER 协议重新输出。\n"
-                        f"错误：{exc}\n原文：\n{exc.raw[:1000]}"
-                    ),
+                    self._engine.parse_feedback_prompt(exc),
                     meta={"system_feedback": "parse_error"},
                 )
                 continue
@@ -261,6 +258,7 @@ class AgentLoop:
             meta={
                 "tool_result": {"ok": result.ok, "args": args},
                 "truncated": truncated,
+                "tool_call_id": f"call_{assistant.id}",
             },
         )
         self._repo.add_tool_call(
@@ -297,9 +295,7 @@ class AgentLoop:
         started: float,
         decision: FinalAnswerDecision,
     ) -> RunResult:
-        content = decision.content
-        if decision.thought:
-            content = f"THOUGHT: {decision.thought}\nANSWER: {content}"
+        content = self._engine.format_answer_message(decision.thought, decision.content)
         assistant = self._repo.add_message(
             session_id,
             run_id,

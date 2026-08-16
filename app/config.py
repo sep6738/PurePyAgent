@@ -57,6 +57,7 @@ class AppConfig:
     llm: LLMConfig
     agent: AgentConfig
     storage: StorageConfig
+    engine: str = "text"  # text（自研协议） | native（OpenAI function calling）
 
 
 def _env(name: str, default, cast):
@@ -87,6 +88,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
     llm = data.get("llm", {}) or {}
     agent = data.get("agent", {}) or {}
     storage = data.get("storage", {}) or {}
+    runtime = data.get("runtime", {}) or {}
 
     server_cfg = ServerConfig(
         host=str(_env("AGENT_HOST", server.get("host", "127.0.0.1"), str)),
@@ -136,4 +138,10 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         log_file=_resolve(str(_env("LOG_FILE", storage.get("log_file", "logs/agent.log"), str))),
         log_level=str(_env("LOG_LEVEL", storage.get("log_level", "INFO"), str)),
     )
-    return AppConfig(server=server_cfg, llm=llm_cfg, agent=agent_cfg, storage=storage_cfg)
+    return AppConfig(
+        server=server_cfg,
+        llm=llm_cfg,
+        agent=agent_cfg,
+        storage=storage_cfg,
+        engine=str(_env("DECISION_ENGINE", runtime.get("engine", "text"), str)),
+    )

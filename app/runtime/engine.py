@@ -52,3 +52,16 @@ class DecisionEngine(ABC):
     def extra_payload(self, tool_schemas: list[dict]) -> dict:
         """主分支：tools 不传给 provider，返回空字典；feature 分支覆盖为 {'tools': [...]}。"""
         return {}
+
+    def parse_feedback_prompt(self, error: Exception) -> str:
+        """解析失败时回灌给 LLM 的提示（各引擎按自己的协议措辞）。"""
+        return (
+            "[系统提示] 你的输出无法解析，请严格按照 THOUGHT/TOOL/ANSWER 协议重新输出。\n"
+            f"错误：{error}\n原文：\n{getattr(error, 'raw', str(error))[:1000]}"
+        )
+
+    def format_answer_message(self, thought: str, content: str) -> str:
+        """把最终答案格式化为持久化的 assistant 消息文本。"""
+        if thought:
+            return f"THOUGHT: {thought}\nANSWER: {content}"
+        return content

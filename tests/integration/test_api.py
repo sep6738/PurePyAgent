@@ -10,6 +10,7 @@ from app.config import load_config
 from app.errors import LLMError
 from app.llm.mock import MockLLM
 from app.main import create_app
+from app.runtime.text_engine import TextProtocolEngine
 
 TOOL_WEATHER = 'THOUGHT: 查天气\nTOOL: {"name": "weather", "args": {"city": "北京"}}'
 TOOL_TODO_S1 = 'THOUGHT: 记待办\nTOOL: {"name": "todo", "args": {"action": "add", "content": "窗口1待办"}}'
@@ -36,7 +37,7 @@ def make_app(tmp_path):
             ),
             agent=replace(cfg.agent, **agent_overrides),
         )
-        return create_app(config=cfg, llm=MockLLM(script))
+        return create_app(config=cfg, llm=MockLLM(script), engine=TextProtocolEngine())
 
     return factory
 
