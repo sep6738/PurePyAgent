@@ -8,8 +8,6 @@
 
 from __future__ import annotations
 
-import logging
-
 from flask import Flask, jsonify
 
 from app.api.helpers import error_response
@@ -17,7 +15,7 @@ from app.api.messages import messages_bp
 from app.api.sessions import sessions_bp
 from app.api.tools import tools_bp
 from app.config import AppConfig, load_config
-from app.errors import AgentError, ConfigError
+from app.errors import AgentError
 from app.llm.adapters import build_adapter
 from app.runtime.engine import DecisionEngine
 from app.runtime.function_engine import FunctionCallingEngine

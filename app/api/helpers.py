@@ -1,4 +1,4 @@
-"""API 公共设施：Pydantic 请求校验、统一错误响应、分页参数解析。"""
+﻿"""API 公共设施：Pydantic 请求校验、统一错误响应、分页参数解析。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _validation_errors(exc) -> list[dict]:
             {"loc": ".".join(str(p) for p in err.get("loc", [])), "msg": err.get("msg", "")}
             for err in exc.errors()
         ]
-    except Exception:
+    except Exception:  # noqa: BLE001 - pydantic 错误对象归一化兜底
         return [{"loc": "body", "msg": str(exc)}]
 
 

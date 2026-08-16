@@ -1,6 +1,8 @@
-"""M2 工具系统测试：calculator 安全计算、search mock、todo 作用域、weather、Schema 校验、注册表。"""
+﻿"""M2 工具系统测试：calculator 安全计算、search mock、todo 作用域、weather、Schema 校验、注册表。"""
 
 from __future__ import annotations
+
+from typing import ClassVar
 
 import pytest
 
@@ -154,7 +156,7 @@ def test_schema_validation_errors():
 class _NoopTool:
     name = "noop"
     description = "noop"
-    parameters = {"type": "object", "properties": {}, "required": []}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}, "required": []}
 
     def execute(self, args, ctx):
         return ToolResult.success({"ran": True})
@@ -163,7 +165,7 @@ class _NoopTool:
 class _ExplodingTool:
     name = "boom"
     description = "boom"
-    parameters = {"type": "object", "properties": {}}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}}
 
     def execute(self, args, ctx):
         raise RuntimeError("炸了")

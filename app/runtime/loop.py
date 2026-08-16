@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 from uuid import uuid4
 
 from app.config import AppConfig
@@ -163,8 +163,10 @@ class AgentLoop:
                     session_id, run_id, rounds, usage, started, decision
                 )
 
-            rounds += 1
-            self._execute_tool(session_id, run_id, rounds, decision)
+            decisions = [decision, *decision.extra_calls]
+            base_seq = rounds + 1
+            self._execute_tools(session_id, run_id, base_seq, decisions)
+            rounds += len(decisions)
 
         # 达到工具轮次上限：不再调用 LLM，直接返回固定说明
         answer = MAX_ROUNDS_MESSAGE.format(max_rounds=self._config.agent.max_tool_rounds_per_run)
@@ -196,95 +198,98 @@ class AgentLoop:
 
     def _call_llm(self, messages: list[dict], extra_payload: dict) -> LLMResponse:
         llm = self._llm() if callable(self._llm) else self._llm
-        try:
-            return llm.chat(
-                messages,
-                tools=extra_payload.get("tools"),
-                temperature=self._config.llm.llm_temperature,
-            )
-        except AgentError:
-            raise
+        return llm.chat(
+            messages,
+            tools=extra_payload.get("tools"),
+            temperature=self._config.llm.llm_temperature,
+        )
 
-    def _execute_tool(
+    def _execute_tools(
         self,
         session_id: str,
         run_id: str,
-        seq: int,
-        decision: ToolCallDecision,
+        base_seq: int,
+        decisions: list[ToolCallDecision],
     ) -> None:
-        name = decision.name
-        args = decision.args
-        thought = decision.thought
-        request_lines = []
-        if thought:
-            request_lines.append(f"THOUGHT: {thought}")
-        request_lines.append(
-            f"TOOL: {json.dumps({'name': name, 'args': args}, ensure_ascii=False)}"
-        )
+        """执行一次决策中的全部工具调用（原生 function calling 可能一次返回多个）。
+
+        超出轮次预算的调用会记录为失败结果（保持 provider 侧 tool_calls/tool 消息配对完整），
+        由 while 循环随后以 max_rounds_reached 结束 run。
+        """
+        requests = [{"name": d.name, "args": d.args} for d in decisions]
+        thought = decisions[0].thought if decisions else ""
         assistant = self._repo.add_message(
             session_id,
             run_id,
             "assistant",
-            "\n".join(request_lines),
+            self._engine.format_tool_request_message(thought, requests),
             meta={
                 "decision_type": "tool_request",
                 "thought": thought,
-                "tool_request": {"name": name, "args": args},
+                "tool_request": requests,
             },
         )
 
-        t0 = time.perf_counter()
-        if not self._registry.has(name):
-            result = ToolResult.failure(f"工具未注册: {name}")
-        else:
-            result = self._registry.execute(
-                name,
-                args,
-                ToolContext(session_id=session_id, repo=self._repo),
-                timeout_seconds=self._config.agent.tool_timeout_seconds,
+        budget = max(0, self._config.agent.max_tool_rounds_per_run - (base_seq - 1))
+        for idx, decision in enumerate(decisions):
+            name = decision.name
+            args = decision.args
+            t0 = time.perf_counter()
+            if idx >= budget:
+                result = ToolResult.failure("已达到最大工具轮次上限，该工具调用未执行")
+                latency = 0
+            elif not self._registry.has(name):
+                result = ToolResult.failure(f"工具未注册: {name}")
+                latency = int((time.perf_counter() - t0) * 1000)
+            else:
+                result = self._registry.execute(
+                    name,
+                    args,
+                    ToolContext(session_id=session_id, repo=self._repo),
+                    timeout_seconds=self._config.agent.tool_timeout_seconds,
+                )
+                latency = int((time.perf_counter() - t0) * 1000)
+
+            text = result.error or json.dumps(result.data, ensure_ascii=False)
+            max_chars = self._config.agent.tool_result_max_chars
+            truncated = len(text) > max_chars
+            stored_text = text[:max_chars] + ("\n...（已截断）" if truncated else "")
+            self._repo.add_message(
+                session_id,
+                run_id,
+                "tool",
+                stored_text,
+                name=name,
+                meta={
+                    "tool_result": {"ok": result.ok, "args": args},
+                    "truncated": truncated,
+                    "tool_call_id": f"call_{assistant.id}_{idx}",
+                },
             )
-        latency = int((time.perf_counter() - t0) * 1000)
-
-        text = result.error or json.dumps(result.data, ensure_ascii=False)
-        max_chars = self._config.agent.tool_result_max_chars
-        truncated = len(text) > max_chars
-        stored_text = text[:max_chars] + ("\n...（已截断）" if truncated else "")
-        self._repo.add_message(
-            session_id,
-            run_id,
-            "tool",
-            stored_text,
-            name=name,
-            meta={
-                "tool_result": {"ok": result.ok, "args": args},
-                "truncated": truncated,
-                "tool_call_id": f"call_{assistant.id}",
-            },
-        )
-        self._repo.add_tool_call(
-            run_id=run_id,
-            message_id=assistant.id,
-            seq=seq,
-            name=name,
-            arguments=args,
-            status="success" if result.ok else "error",
-            result=result.data if result.ok else None,
-            error=result.error,
-            latency_ms=latency,
-        )
-        self._trace(
-            session_id,
-            run_id,
-            "tool_execute",
-            "tool_result",
-            {
-                "name": name,
-                "args": args,
-                "ok": result.ok,
-                "result_preview": stored_text[:300],
-            },
-            latency_ms=latency,
-        )
+            self._repo.add_tool_call(
+                run_id=run_id,
+                message_id=assistant.id,
+                seq=base_seq + idx,
+                name=name,
+                arguments=args,
+                status="success" if result.ok else "error",
+                result=result.data if result.ok else None,
+                error=result.error,
+                latency_ms=latency,
+            )
+            self._trace(
+                session_id,
+                run_id,
+                "tool_execute",
+                "tool_result",
+                {
+                    "name": name,
+                    "args": args,
+                    "ok": result.ok,
+                    "result_preview": stored_text[:300],
+                },
+                latency_ms=latency,
+            )
 
     def _finish_answer(
         self,

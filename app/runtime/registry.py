@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from typing import TYPE_CHECKING
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 
 from app.errors import ToolAlreadyRegisteredError, ToolNotFoundError
 from app.tools.base import Tool, ToolContext, ToolResult, validate_against_schema
-
-if TYPE_CHECKING:
-    from app.store.repo import Repo
 
 
 class ToolRegistry:

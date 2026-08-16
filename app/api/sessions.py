@@ -1,4 +1,4 @@
-"""会话路由：创建 / 列表 / 详情 / 删除（级联）。"""
+﻿"""会话路由：创建 / 列表 / 详情 / 删除（级联）。"""
 
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ def _session_dict(session, message_count: int) -> dict:
 def create_session():
     body = parse_body(CreateSessionRequest, request.get_json(silent=True))
     sessions = current_app.extensions["sessions"]
-    repo = current_app.extensions["repo"]
     session = sessions.create(body.title)
     return jsonify(_session_dict(session, 0)), 201
 

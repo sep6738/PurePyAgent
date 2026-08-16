@@ -1,10 +1,10 @@
-"""T1/T2/T3/T9 + 解析容错 + 工具异常：AgentLoop 离线集成测试（MockLLM）。"""
+﻿"""T1/T2/T3/T9 + 解析容错 + 工具异常：AgentLoop 离线集成测试（MockLLM）。"""
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import replace
+from typing import ClassVar
 
 import pytest
 
@@ -12,16 +12,15 @@ from app.config import load_config
 from app.errors import LLMError
 from app.llm.mock import MockLLM
 from app.runtime.loop import AgentLoop
+from app.runtime.registry import ToolRegistry
 from app.runtime.text_engine import TextProtocolEngine
 from app.runtime.trace import Tracer
 from app.store.db import init_db
 from app.store.repo import Repo
-from app.tools.base import ToolResult
+from app.tools.base import Tool
 from app.tools.calculator import CalculatorTool
 from app.tools.todo import TodoTool
 from app.tools.weather import WeatherTool
-from app.runtime.registry import ToolRegistry
-from app.tools.base import Tool
 
 TOOL_WEATHER = 'THOUGHT: 查天气\nTOOL: {"name": "weather", "args": {"city": "北京"}}'
 TOOL_TODO = 'THOUGHT: 记待办\nTOOL: {"name": "todo", "args": {"action": "add", "content": "买牛奶"}}'
@@ -32,7 +31,7 @@ ANSWER_HI = "THOUGHT: 打招呼\nANSWER: 你好！"
 class _Boom(Tool):
     name = "boom"
     description = "测试爆炸工具"
-    parameters = {"type": "object", "properties": {}}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}}
 
     def execute(self, args, ctx):
         raise RuntimeError("炸了")

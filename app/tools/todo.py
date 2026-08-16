@@ -1,6 +1,8 @@
-"""todo 工具：per-session 待办管理（SQLite todos 表）。"""
+﻿"""todo 工具：per-session 待办管理（SQLite todos 表）。"""
 
 from __future__ import annotations
+
+from typing import ClassVar
 
 from app.tools.base import Tool, ToolContext, ToolResult
 
@@ -11,7 +13,7 @@ class TodoTool(Tool):
         "管理当前会话的待办事项。action=add 新增；list 列出；done 标记完成；"
         "update 修改内容或截止日期；delete 删除。"
     )
-    parameters = {
+    parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {
             "action": {

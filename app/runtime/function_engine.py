@@ -27,8 +27,11 @@ class FunctionCallingEngine(DecisionEngine):
     def system_prompt(self, tool_schemas: list[dict]) -> str:
         lines = [
             "你是一个能调用工具完成任务的后台 Agent。",
-            "当需要外部信息或执行操作时调用合适的工具；拿到工具结果后判断是否继续调用，"
-            "否则直接以自然语言回答用户。",
+            (
+                "当需要外部信息或执行操作时调用合适的工具；拿到工具结果后判断是否继续调用，"
+                "否则直接以自然语言回答用户。"
+            ),
+            "多个互不依赖的操作可以在一次回复中并行调用多个工具。",
             "",
             "可用工具：",
         ]
@@ -54,21 +57,35 @@ class FunctionCallingEngine(DecisionEngine):
 
     def parse(self, response: LLMResponse) -> ToolCallDecision | FinalAnswerDecision:
         if response.tool_calls:
-            raw_call = response.tool_calls[0]
-            function = raw_call.get("function") or {}
-            name = function.get("name") or ""
-            raw_args = function.get("arguments") or "{}"
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-            except json.JSONDecodeError as exc:
-                raise ParseError(f"tool_calls.arguments 不是合法 JSON: {exc}", str(raw_call)) from exc
-            if not isinstance(args, dict):
-                raise ParseError("tool_calls.arguments 解析结果不是对象", str(raw_call))
+            decisions = []
+            for raw_call in response.tool_calls:
+                function = raw_call.get("function") or {}
+                name = function.get("name") or ""
+                raw_args = function.get("arguments") or "{}"
+                try:
+                    args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                except json.JSONDecodeError as exc:
+                    raise ParseError(
+                        f"tool_calls.arguments 不是合法 JSON: {exc}", str(raw_call)
+                    ) from exc
+                if not isinstance(args, dict):
+                    raise ParseError("tool_calls.arguments 解析结果不是对象", str(raw_call))
+                decisions.append(
+                    ToolCallDecision(
+                        name=name,
+                        args=args,
+                        thought=response.reasoning,
+                        raw=json.dumps(raw_call, ensure_ascii=False),
+                    )
+                )
+            # 一次决策可能包含多个 tool_calls：第一个为主调用，其余挂载为额外调用
+            first = decisions[0]
             return ToolCallDecision(
-                name=name,
-                args=args,
-                thought=response.reasoning,
-                raw=json.dumps(response.tool_calls, ensure_ascii=False),
+                name=first.name,
+                args=first.args,
+                thought=first.thought,
+                raw=first.raw,
+                extra_calls=tuple(decisions[1:]),
             )
 
         if response.content:
@@ -89,6 +106,10 @@ class FunctionCallingEngine(DecisionEngine):
         """原生模式：持久化纯文本答案（thought 已存 meta.thought）。"""
         return content
 
+    def format_tool_request_message(self, thought: str, requests: list[dict]) -> str:
+        """原生模式：canonical 消息以可读 JSON 持久化，wire 重建走 meta.tool_request。"""
+        return json.dumps(requests, ensure_ascii=False)
+
     def map_message(self, message: MessageRecord) -> dict:
         role = message.role
         if role == "tool":
@@ -97,27 +118,33 @@ class FunctionCallingEngine(DecisionEngine):
 
         if role == "assistant" and message.meta.get("decision_type") == "tool_request":
             request = message.meta.get("tool_request") or {}
-            return {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": f"call_{message.id}",
-                        "type": "function",
-                        "function": {
-                            "name": request.get("name", ""),
-                            "arguments": json.dumps(request.get("args", {}), ensure_ascii=False),
-                        },
-                    }
-                ],
-            }
+            requests = request if isinstance(request, list) else [request]
+            tool_calls = [
+                {
+                    "id": f"call_{message.id}_{idx}",
+                    "type": "function",
+                    "function": {
+                        "name": item.get("name", ""),
+                        "arguments": json.dumps(item.get("args", {}), ensure_ascii=False),
+                    },
+                }
+                for idx, item in enumerate(requests)
+            ]
+            wire = {"role": "assistant", "content": "", "tool_calls": tool_calls}
+            # DeepSeek 思考模式：历史中的每条 assistant 消息都必须携带 reasoning_content
+            # （无思考时传空字符串），否则下一次请求会被 400 拒绝。
+            wire["reasoning_content"] = message.meta.get("thought") or ""
+            return wire
 
         if role == "assistant" and message.meta.get("decision_type") == "answer":
             content = message.content
             if "ANSWER:" in content:
                 match = _ANSWER_RE.search(content)
                 content = match.group(1).strip() if match else content
-            return {"role": "assistant", "content": content}
+            wire = {"role": "assistant", "content": content}
+            # DeepSeek 思考模式：历史 assistant 消息必须携带 reasoning_content 字段
+            wire["reasoning_content"] = message.meta.get("thought") or ""
+            return wire
 
         if role == "summary":
             return {"role": "user", "content": f"[历史摘要]\n{message.content}"}

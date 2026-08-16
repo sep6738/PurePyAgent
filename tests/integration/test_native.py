@@ -5,8 +5,6 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 
-import pytest
-
 from app.config import load_config
 from app.llm.base import LLMResponse
 from app.llm.mock import MockLLM
@@ -123,3 +121,45 @@ def test_native_api_endpoint(tmp_path):
     assert body["status"] == "completed"
     assert body["tool_calls"][0]["name"] == "weather"
     assert app.extensions["llm"].calls[0]["tools"] is not None
+
+
+def test_native_batch_tool_calls_executed_together(tmp_path):
+    """一次返回多个 tool_calls：全部执行，且 wire 历史保持 assistant(tool_calls)+tool 配对。"""
+    init_db(tmp_path / "n.db")
+    repo = Repo(tmp_path / "n.db")
+    batch = LLMResponse(
+        content="",
+        reasoning="并行处理两个独立任务",
+        tool_calls=[
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "weather", "arguments": '{"city": "北京"}'},
+            },
+            {
+                "id": "c2",
+                "type": "function",
+                "function": {"name": "todo", "arguments": '{"action": "add", "content": "买牛奶"}'},
+            },
+        ],
+    )
+    llm = MockLLM([batch, LLMResponse(content="都完成了", reasoning="总结")])
+    loop = AgentLoop(repo, _registry(), llm, FunctionCallingEngine(), load_config())
+    session = repo.create_session()
+
+    result = loop.run(session.id, "查天气并记待办")
+    assert result.status == "completed"
+    assert [c.name for c in result.tool_calls] == ["weather", "todo"]
+    assert [c.seq for c in result.tool_calls] == [1, 2]
+    assert [t.content for t in repo.list_todos(session.id)] == ["买牛奶"]
+
+    second_call = llm.calls[1]["messages"]
+    assistant_wire = next(
+        m for m in second_call if m.get("role") == "assistant" and m.get("tool_calls")
+    )
+    assert len(assistant_wire["tool_calls"]) == 2
+    assert assistant_wire["reasoning_content"] == "并行处理两个独立任务"
+    tool_wires = [m for m in second_call if m.get("role") == "tool"]
+    assert len(tool_wires) == 2
+    ids = {t["tool_call_id"] for t in tool_wires}
+    assert ids == {c["id"] for c in assistant_wire["tool_calls"]}

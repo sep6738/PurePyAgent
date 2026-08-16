@@ -1,6 +1,8 @@
-"""search 工具（mock）：内置确定性知识库，关键词匹配打分。"""
+﻿"""search 工具（mock）：内置确定性知识库，关键词匹配打分。"""
 
 from __future__ import annotations
+
+from typing import ClassVar
 
 from app.tools.base import Tool, ToolContext, ToolResult
 
@@ -62,7 +64,7 @@ class SearchTool(Tool):
         "在内部知识库中检索文档片段（mock 数据）。当用户询问项目文档、周报模板、"
         "工具用法、接口约定、部署方式等问题时使用。"
     )
-    parameters = {
+    parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {
             "query": {"type": "string", "description": "检索关键词，如 周报模板"},

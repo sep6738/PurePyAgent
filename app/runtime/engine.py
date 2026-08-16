@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.llm.base import LLMResponse
@@ -17,6 +18,7 @@ class ToolCallDecision:
     args: dict
     thought: str = ""
     raw: str = ""
+    extra_calls: tuple[ToolCallDecision, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -65,3 +67,14 @@ class DecisionEngine(ABC):
         if thought:
             return f"THOUGHT: {thought}\nANSWER: {content}"
         return content
+
+    def format_tool_request_message(self, thought: str, requests: list[dict]) -> str:
+        """把工具调用请求格式化为持久化的 assistant 消息文本（文本协议引擎）。"""
+        lines = []
+        if thought:
+            lines.append(f"THOUGHT: {thought}")
+        for request in requests[:1]:
+            lines.append(
+                f"TOOL: {json.dumps({'name': request['name'], 'args': request['args']}, ensure_ascii=False)}"
+            )
+        return "\n".join(lines)

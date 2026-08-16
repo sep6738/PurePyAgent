@@ -68,6 +68,26 @@ def test_parse_bad_arguments_raises():
         ENGINE.parse(LLMResponse(tool_calls=bad))
 
 
+def test_parse_multiple_tool_calls_as_batch():
+    calls = [
+        {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "weather", "arguments": '{"city": "北京"}'},
+        },
+        {
+            "id": "c2",
+            "type": "function",
+            "function": {"name": "todo", "arguments": '{"action": "add", "content": "买牛奶"}'},
+        },
+    ]
+    decision = ENGINE.parse(LLMResponse(content="", tool_calls=calls, reasoning="并行处理"))
+    assert isinstance(decision, ToolCallDecision)
+    assert decision.name == "weather"
+    assert [c.name for c in decision.extra_calls] == ["todo"]
+    assert decision.extra_calls[0].args == {"action": "add", "content": "买牛奶"}
+
+
 def _msg(role, content="", meta=None, mid=1):
     return MessageRecord(mid, "s1", "r1", mid, role, content, "weather" if role == "tool" else None, meta or {}, "t")
 
@@ -76,14 +96,19 @@ def test_map_assistant_tool_request_wire():
     wire = ENGINE.map_message(
         _msg(
             "assistant",
-            'TOOL: {"name": "weather", "args": {"city": "北京"}}',
-            {"decision_type": "tool_request", "tool_request": {"name": "weather", "args": {"city": "北京"}}},
+            '[{"name": "weather", "args": {"city": "北京"}}]',
+            {
+                "decision_type": "tool_request",
+                "tool_request": [{"name": "weather", "args": {"city": "北京"}}],
+                "thought": "需要查天气",
+            },
             mid=10,
         )
     )
     assert wire["role"] == "assistant"
-    assert wire["tool_calls"][0]["id"] == "call_10"
+    assert wire["tool_calls"][0]["id"] == "call_10_0"
     assert wire["tool_calls"][0]["function"]["name"] == "weather"
+    assert wire["reasoning_content"] == "需要查天气"  # DeepSeek 思考模式要求回传
 
 
 def test_map_tool_message_wire():
@@ -101,7 +126,18 @@ def test_map_answer_strips_protocol_prefix():
             {"decision_type": "answer", "thought": "完成"},
         )
     )
-    assert wire == {"role": "assistant", "content": "北京晴"}
+    assert wire == {
+        "role": "assistant",
+        "content": "北京晴",
+        "reasoning_content": "完成",
+    }
+
+
+def test_map_answer_without_thought_keeps_empty_reasoning_field():
+    wire = ENGINE.map_message(
+        _msg("assistant", "好的", {"decision_type": "answer"})
+    )
+    assert wire == {"role": "assistant", "content": "好的", "reasoning_content": ""}
 
 
 def test_tool_result_wire_native():

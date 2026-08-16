@@ -1,6 +1,8 @@
-"""weather 工具（mock）：固定城市天气表，结果确定性。"""
+﻿"""weather 工具（mock）：固定城市天气表，结果确定性。"""
 
 from __future__ import annotations
+
+from typing import ClassVar
 
 from app.tools.base import Tool, ToolContext, ToolResult
 
@@ -19,7 +21,7 @@ class WeatherTool(Tool):
         "查询城市当前天气（mock 数据）。支持：北京、上海、深圳、杭州、广州。"
         "用户询问天气时使用。"
     )
-    parameters = {
+    parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {"city": {"type": "string", "description": "城市名，如 北京"}},
         "required": ["city"],

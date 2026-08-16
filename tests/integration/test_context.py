@@ -1,12 +1,11 @@
-"""T10/T12：确定性压缩（窗口/预算触发、关键数据不丢）、长结果截断、trace/日志。"""
+﻿"""T10/T12：确定性压缩（窗口/预算触发、关键数据不丢）、长结果截断、trace/日志。"""
 
 from __future__ import annotations
 
 import json
 import logging
 from dataclasses import replace
-
-import pytest
+from typing import ClassVar
 
 from app.config import load_config
 from app.llm.mock import MockLLM
@@ -24,7 +23,7 @@ from app.tools.todo import TodoTool
 class _HugeTool(Tool):
     name = "huge"
     description = "返回超长结果"
-    parameters = {"type": "object", "properties": {}}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}}
 
     def execute(self, args, ctx):
         return ToolResult.success({"blob": "x" * 500})
@@ -92,12 +91,17 @@ def test_compression_triggered_by_token_budget(tmp_path):
     init_db(tmp_path / "c.db")
     repo = Repo(tmp_path / "c.db")
     session = repo.create_session()
-    _add_history_run(repo, session.id, "r1", "一个普通问题", "weather", "晴", "好的")
+    for idx in range(3):
+        _add_history_run(
+            repo, session.id, f"r{idx + 1}", f"第{idx + 1}个普通问题", "weather", "晴", "好的"
+        )
 
     cfg = _cfg({"context_keep_turns": 10, "context_token_budget": 100})
-    payload = ContextBuilder(repo, cfg, TextProtocolEngine()).build(session.id, [], run_id="r1")
+    payload = ContextBuilder(repo, cfg, TextProtocolEngine()).build(session.id, [], run_id="r3")
     assert payload.compressed is True
     assert "[历史摘要]" in payload.messages[1]["content"]
+    # 最旧的轮次被折叠，最近一轮保留
+    assert "第3个普通问题" in {m.get("content") for m in payload.messages}
 
 
 def test_tool_result_truncation(tmp_path):

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-import pytest
-
 from app.config import load_config
 from app.errors import LLMTimeoutError
 from app.llm.mock import MockLLM
