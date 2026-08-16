@@ -58,7 +58,7 @@ class AgentLoop:
         self._engine = engine
         self._config = config
         self._tracer = tracer
-        self._context = ContextBuilder(repo, config, engine)
+        self._context = ContextBuilder(repo, config, engine, tracer=tracer)
 
     def run(self, session_id: str, user_input: str) -> RunResult:
         started = time.perf_counter()
@@ -79,7 +79,7 @@ class AgentLoop:
         extra_payload = self._engine.extra_payload(tool_schemas)
 
         while rounds < self._config.agent.max_tool_rounds_per_run:
-            payload = self._context.build(session_id, tool_schemas)
+            payload = self._context.build(session_id, tool_schemas, run_id=run_id)
             self._trace(
                 session_id,
                 run_id,

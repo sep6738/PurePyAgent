@@ -41,12 +41,18 @@ class ContextPayload:
 
 
 class ContextBuilder:
-    def __init__(self, repo: Repo, config: AppConfig, engine: DecisionEngine):
+    def __init__(self, repo: Repo, config: AppConfig, engine: DecisionEngine, tracer=None):
         self._repo = repo
         self._config = config
         self._engine = engine
+        self._tracer = tracer
 
-    def build(self, session_id: str, tool_schemas: list[dict]) -> ContextPayload:
+    def build(
+        self,
+        session_id: str,
+        tool_schemas: list[dict],
+        run_id: str | None = None,
+    ) -> ContextPayload:
         system = self._engine.system_prompt(tool_schemas)
         messages, _ = self._repo.list_messages(session_id)
         runs, _ = self._repo.list_runs(session_id, limit=10_000, desc=False)
@@ -75,6 +81,19 @@ class ContextBuilder:
             {"role": "system", "content": system},
             {"role": "user", "content": f"[历史摘要]\n{summary}"},
         ] + [self._engine.map_message(m) for m in kept]
+        if self._tracer is not None and run_id:
+            self._tracer.event(
+                session_id,
+                run_id,
+                "compression",
+                "compression",
+                {
+                    "before_tokens": estimated,
+                    "after_tokens": estimate_tokens(compressed_messages),
+                    "old_runs_summarized": len(old_runs),
+                    "kept_runs": len(keep_ids),
+                },
+            )
         return ContextPayload(
             messages=compressed_messages,
             system_prompt=system,
