@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import replace
-
-import pytest
+from typing import ClassVar
 
 from app.config import load_config
 from app.llm.mock import MockLLM
@@ -24,7 +23,7 @@ from app.tools.todo import TodoTool
 class _HugeTool(Tool):
     name = "huge"
     description = "返回超长结果"
-    parameters = {"type": "object", "properties": {}}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}}
 
     def execute(self, args, ctx):
         return ToolResult.success({"blob": "x" * 500})

@@ -69,7 +69,7 @@ def test_session_isolation(repo):
 def test_delete_session_cascades(repo):
     s = repo.create_session()
     m = repo.add_message(s.id, None, "user", "hi")
-    run = repo.create_run("run1", s.id)
+    repo.create_run("run1", s.id)
     repo.add_tool_call("run1", m.id, 1, "weather", {"city": "北京"}, "success", {"ok": True})
     repo.add_todo(s.id, "买牛奶")
     repo.add_trace_event(s.id, "run1", "llm_decision", "llm_request", {})
@@ -113,9 +113,9 @@ def test_run_lifecycle(repo):
 
 def test_tool_calls_and_trace_ordering(repo):
     s = repo.create_session()
-    run = repo.create_run("run1", s.id)
+    repo.create_run("run1", s.id)
     c1 = repo.add_tool_call("run1", None, 1, "weather", {"city": "北京"}, "success", {"ok": True})
-    c2 = repo.add_tool_call("run1", None, 2, "todo", {"action": "add"}, "error", error="缺参数")
+    repo.add_tool_call("run1", None, 2, "todo", {"action": "add"}, "error", error="缺参数")
     calls = repo.list_tool_calls("run1")
     assert [c.seq for c in calls] == [1, 2]
     assert calls[0].result == {"ok": True}

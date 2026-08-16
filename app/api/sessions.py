@@ -30,7 +30,6 @@ def _session_dict(session, message_count: int) -> dict:
 def create_session():
     body = parse_body(CreateSessionRequest, request.get_json(silent=True))
     sessions = current_app.extensions["sessions"]
-    repo = current_app.extensions["repo"]
     session = sessions.create(body.title)
     return jsonify(_session_dict(session, 0)), 201
 

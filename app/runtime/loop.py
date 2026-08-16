@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 from uuid import uuid4
 
 from app.config import AppConfig
@@ -199,14 +199,11 @@ class AgentLoop:
 
     def _call_llm(self, messages: list[dict], extra_payload: dict) -> LLMResponse:
         llm = self._llm() if callable(self._llm) else self._llm
-        try:
-            return llm.chat(
-                messages,
-                tools=extra_payload.get("tools"),
-                temperature=self._config.llm.llm_temperature,
-            )
-        except AgentError:
-            raise
+        return llm.chat(
+            messages,
+            tools=extra_payload.get("tools"),
+            temperature=self._config.llm.llm_temperature,
+        )
 
     def _execute_tool(
         self,

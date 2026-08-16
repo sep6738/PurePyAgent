@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 
 from app.errors import ToolAlreadyRegisteredError, ToolNotFoundError
@@ -154,7 +156,7 @@ def test_schema_validation_errors():
 class _NoopTool:
     name = "noop"
     description = "noop"
-    parameters = {"type": "object", "properties": {}, "required": []}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}, "required": []}
 
     def execute(self, args, ctx):
         return ToolResult.success({"ran": True})
@@ -163,7 +165,7 @@ class _NoopTool:
 class _ExplodingTool:
     name = "boom"
     description = "boom"
-    parameters = {"type": "object", "properties": {}}
+    parameters: ClassVar[dict] = {"type": "object", "properties": {}}
 
     def execute(self, args, ctx):
         raise RuntimeError("炸了")

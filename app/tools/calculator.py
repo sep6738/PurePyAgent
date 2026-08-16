@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import ClassVar
 
 from app.tools.base import Tool, ToolContext, ToolResult
 
@@ -161,7 +162,7 @@ class CalculatorTool(Tool):
         "计算数学表达式，支持 + - * / % // ** 与括号、小数、一元负号。"
         "例如：1+2*3、(1+2)*3、2**8、7//2。"
     )
-    parameters = {
+    parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {
             "expression": {"type": "string", "description": "数学表达式，如 1+2*3"}
@@ -175,6 +176,6 @@ class CalculatorTool(Tool):
             result = evaluate(expression)
         except _CalcError as exc:
             return ToolResult.failure(str(exc))
-        except Exception as exc:  # 数值溢出等
+        except Exception as exc:  # noqa: BLE001 - 数值溢出等兜底为 ToolResult
             return ToolResult.failure(f"计算失败: {type(exc).__name__}: {exc}")
         return ToolResult.success({"expression": expression, "result": result})

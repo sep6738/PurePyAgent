@@ -8,16 +8,15 @@
 
 from __future__ import annotations
 
-import logging
-
 from flask import Flask, jsonify
+from werkzeug.exceptions import HTTPException
 
 from app.api.helpers import error_response
 from app.api.messages import messages_bp
 from app.api.sessions import sessions_bp
 from app.api.tools import tools_bp
 from app.config import AppConfig, load_config
-from app.errors import AgentError, ConfigError
+from app.errors import AgentError
 from app.llm.adapters import build_adapter
 from app.runtime.engine import DecisionEngine
 from app.runtime.loop import AgentLoop
@@ -97,6 +96,16 @@ def create_app(
     @app.errorhandler(AgentError)
     def handle_agent_error(error: AgentError):
         return error_response(error)
+
+    @app.errorhandler(HTTPException)
+    def handle_http_exception(error: HTTPException):
+        return error_response(
+            AgentError(
+                message=error.description,
+                detail={"type": type(error).__name__},
+            ),
+            status=error.code,
+        )
 
     @app.errorhandler(Exception)
     def handle_unexpected(error: Exception):
