@@ -79,7 +79,7 @@ PurePyAgent/
 ```
 
 - 启动：`uv run flask run --host 127.0.0.1 --port 8000`（自动发现根目录 wsgi.py）
-- 测试：`uv run pytest`；集成测试必须用 MockLLM + 临时 SQLite，全程离线可跑
+- 测试：`uv run pytest`（默认离线，MockLLM）；真实 DeepSeek e2e 用 `uv run pytest -m e2e -v`（需环境变量 `DEEPSEEK_API_KEY`，未设置自动 skip）
 - Git：`main`（文本协议）与 `feature/native-function-calling`；提交规范 `feat/fix/docs/test/refactor/chore: 摘要`
 
 ## 7. API 契约速记（`/api/v1`，端口 8000，无鉴权）

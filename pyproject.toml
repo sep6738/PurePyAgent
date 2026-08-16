@@ -19,6 +19,9 @@ dev = [
 testpaths = ["tests"]
 addopts = "-q"
 pythonpath = ["."]
+markers = [
+    "e2e: 真实 DeepSeek e2e（需设置 DEEPSEEK_API_KEY，手动运行：uv run pytest -m e2e）",
+]
 
 [tool.ruff]
 line-length = 100

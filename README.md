@@ -70,7 +70,20 @@ uv run pytest          # 单元 + 离线集成测试（MockLLM，不依赖网络
 uv run ruff check .    # lint
 ```
 
-e2e 冒烟（需先启动服务并配置 `DEEPSEEK_API_KEY`）：
+### 真实 DeepSeek e2e（可选，需要 API Key）
+
+设置临时环境变量（Key 只进环境变量，不写入任何文件）：
+
+```powershell
+$env:DEEPSEEK_API_KEY="sk-xxx"     # Windows PowerShell
+uv run pytest -m e2e -v            # 5 个真实场景，约 30~60s
+```
+
+未设置 `DEEPSEEK_API_KEY` 时，e2e 用例自动 skip，不影响 `uv run pytest` 的离线全绿。
+
+真实场景覆盖：多工具链（calculator+weather+todo）、纯对话记忆追问、带工具追问改待办（依赖 todo_id 回传）、双窗口隔离与续聊、search 知识库检索。
+
+服务已启动时也可用冒烟脚本走一遍完整 HTTP 链路：
 
 ```bash
 uv run python scripts/smoke_e2e.py
