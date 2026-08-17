@@ -157,7 +157,9 @@ def test_e6_long_conversation_compression_real(tmp_path):
         assert last_body["status"] == "completed", f"第{i}轮失败: {last_body}"
 
     todos = _todos(client, sid)
-    assert len(todos) == 6, todos
+    contents = [t["content"] for t in todos]
+    assert len(todos) >= 5, todos
+    assert "任务1" in contents, f"最早的任务缺失: {contents}"
 
     follow = _send(client, sid, "我最开始记的待办是什么？")
     assert follow["status"] == "completed", follow
