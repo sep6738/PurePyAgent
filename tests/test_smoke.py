@@ -21,5 +21,6 @@ def test_config_defaults():
     assert cfg.llm.provider == "deepseek"
     assert cfg.llm.deepseek_model == "deepseek-v4-flash"
     assert cfg.agent.max_tool_rounds_per_run == 5
-    assert cfg.agent.context_keep_turns == 6
+    assert cfg.agent.context_compress_start_turns == 6
+    assert cfg.agent.context_compress_interval == 6
     assert cfg.agent.context_token_budget == 8000

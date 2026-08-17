@@ -1,10 +1,12 @@
-"""ContextBuilder：system + 工具 schema + 历史窗口 + 确定性摘要压缩。
+"""ContextBuilder：system + 工具 schema + 冻结历史摘要 + 原始尾部。
 
-压缩规则：
-- 完整保留最近 context_keep_turns 个 run 的消息；
-- 更早的 run 折叠为 [历史摘要]，并附加 [关键数据]（todo 快照、最近 weather/search 结果），
-  保证压缩后追问不丢 todo_id 等关键信息；
-- 触发条件：估算 token 超过 context_token_budget，或 run 数超过窗口。
+缓存友好的检查点压缩：
+- 从 context_compress_start_turns（默认 6）轮开始压缩，之后每 context_compress_interval（默认 6）轮压缩一次；
+- 检查点之间的每一轮**复用**同一条冻结的历史摘要，前缀完全不变，prompt 缓存可连续命中；
+  只有检查点那一轮摘要整体更新一次，缓存只断一次；
+- 摘要内容按稳定性排序：前面是稳定的逐轮旧对话摘要，末尾才是易变的 [动态数据]
+  （最近天气/检索、待办快照），让易变内容只影响消息尾部的缓存前缀；
+- token 预算超限时做应急压缩（会断一次缓存，属安全兜底）。
 """
 
 from __future__ import annotations
@@ -57,85 +59,99 @@ class ContextBuilder:
         messages, _ = self._repo.list_messages(session_id)
         runs, _ = self._repo.list_runs(session_id, limit=10_000, desc=False)
 
-        full = [{"role": "system", "content": system}] + [
+        full_wire = [{"role": "system", "content": system}] + [
             self._engine.map_message(m) for m in messages
         ]
-        estimated = estimate_tokens(full)
-        keep = max(0, self._config.agent.context_keep_turns)
+        estimated = estimate_tokens(full_wire)
+        run_count = len(runs)
 
-        need_compress = len(runs) > keep or estimated > self._config.agent.context_token_budget
-        if not need_compress:
-            return ContextPayload(full, system, estimated)
-        # 单轮且仅因预算触发时无法压缩（至少保留当前轮），直接返回完整上下文
-        if len(runs) <= 1:
-            return ContextPayload(full, system, estimated)
+        start = max(1, self._config.agent.context_compress_start_turns)
+        interval = max(1, self._config.agent.context_compress_interval)
+        is_checkpoint = run_count >= start and (run_count - start) % interval == 0
+        budget_emergency = (
+            run_count > 1 and estimated > self._config.agent.context_token_budget
+        )
 
+        summary_msg = self._repo.latest_summary_message(session_id)
+        compressed_this_run = bool(
+            summary_msg is not None and summary_msg.meta.get("compressed_at_run_id") == run_id
+        )
+
+        if (is_checkpoint or budget_emergency) and not compressed_this_run:
+            if run_count <= 1:
+                return ContextPayload(full_wire, system, estimated)
+            by_run = self._group_by_run(messages)
+            old_runs = runs[:-1]  # 当前轮永远保留原文，压缩此前全部轮次
+            summary = self._build_summary(session_id, old_runs, by_run)
+            self._repo.delete_summary_messages(session_id)
+            summary_msg = self._repo.add_message(
+                session_id,
+                None,  # 摘要行不属于任何 run，避免被原始轮次过滤重复拾取
+                "summary",
+                summary,
+                meta={
+                    "summarized_runs": len(old_runs),
+                    "summarized_through_run": old_runs[-1].id if old_runs else None,
+                    "first_raw_run_id": runs[-1].id,
+                    "compressed_at_run_id": run_id,
+                    "reason": "budget" if budget_emergency and not is_checkpoint else "checkpoint",
+                },
+            )
+            raw = [m for m in messages if m.run_id == runs[-1].id]
+            wire = [{"role": "system", "content": system}] + [
+                self._engine.map_message(summary_msg)
+            ] + [self._engine.map_message(m) for m in raw]
+            compressed_est = estimate_tokens(wire)
+            if self._tracer is not None and run_id:
+                self._tracer.event(
+                    session_id,
+                    run_id,
+                    "compression",
+                    "compression",
+                    {
+                        "before_tokens": estimated,
+                        "after_tokens": compressed_est,
+                        "old_runs_summarized": len(old_runs),
+                        "kept_runs": 1,
+                        "reason": summary_msg.meta.get("reason"),
+                    },
+                )
+            return ContextPayload(
+                messages=wire,
+                system_prompt=system,
+                estimated_tokens=compressed_est,
+                compressed=True,
+                summary_preview=summary,
+            )
+
+        if summary_msg is not None:
+            # 非检查点：复用冻结摘要，仅追加之后的新消息，前缀与上一轮完全一致
+            first_raw_run_id = summary_msg.meta.get("first_raw_run_id")
+            raw = [
+                m
+                for m in messages
+                if (first_raw_run_id and m.run_id == first_raw_run_id) or m.seq > summary_msg.seq
+            ]
+            wire = [{"role": "system", "content": system}] + [
+                self._engine.map_message(summary_msg)
+            ] + [self._engine.map_message(m) for m in raw]
+            return ContextPayload(
+                messages=wire,
+                system_prompt=system,
+                estimated_tokens=estimate_tokens(wire),
+                compressed=True,
+                summary_preview=summary_msg.content,
+            )
+
+        return ContextPayload(full_wire, system, estimated)
+
+    @staticmethod
+    def _group_by_run(messages: list[MessageRecord]) -> dict[str, list[MessageRecord]]:
         by_run: dict[str, list[MessageRecord]] = defaultdict(list)
         for message in messages:
             if message.run_id:
                 by_run[message.run_id].append(message)
-
-        # 候选窗口：轮数超窗 → 从配置窗口开始；仅预算超限 → 至少把最旧一轮折叠，
-        # 然后逐轮缩小窗口，直到满足预算或只剩最近 1 轮。
-        start_keep = min(keep, len(runs)) if len(runs) > keep else len(runs) - 1
-        chosen = None
-        for candidate_keep in range(max(1, start_keep), 0, -1):
-            compressed_messages, summary = self._compose(
-                session_id, runs, messages, by_run, candidate_keep, system
-            )
-            candidate_est = estimate_tokens(compressed_messages)
-            if candidate_est <= self._config.agent.context_token_budget or candidate_keep == 1:
-                chosen = (
-                    compressed_messages,
-                    summary,
-                    candidate_est,
-                    len(runs) - candidate_keep,
-                    candidate_keep,
-                )
-                break
-        if chosen is None:  # 理论不可达（candidate_keep==1 必选），兜底为完整上下文
-            return ContextPayload(full, system, estimated)
-
-        compressed_messages, summary, compressed_est, old_count, kept_count = chosen
-        if self._tracer is not None and run_id:
-            self._tracer.event(
-                session_id,
-                run_id,
-                "compression",
-                "compression",
-                {
-                    "before_tokens": estimated,
-                    "after_tokens": compressed_est,
-                    "old_runs_summarized": old_count,
-                    "kept_runs": kept_count,
-                },
-            )
-        return ContextPayload(
-            messages=compressed_messages,
-            system_prompt=system,
-            estimated_tokens=compressed_est,
-            compressed=True,
-            summary_preview=summary,
-        )
-
-    def _compose(
-        self,
-        session_id: str,
-        runs: list,
-        messages: list[MessageRecord],
-        by_run: dict[str, list[MessageRecord]],
-        keep_count: int,
-        system: str,
-    ) -> tuple[list[dict], str]:
-        keep_ids = {run.id for run in runs[-keep_count:]} if keep_count else set()
-        kept = [m for m in messages if m.run_id in keep_ids]
-        old_runs = [r for r in runs if r.id not in keep_ids]
-        summary = self._build_summary(session_id, old_runs, by_run)
-        compressed_messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": f"[历史摘要]\n{summary}"},
-        ] + [self._engine.map_message(m) for m in kept]
-        return compressed_messages, summary
+        return by_run
 
     def _build_summary(
         self,
@@ -143,6 +159,7 @@ class ContextBuilder:
         old_runs: list,
         by_run: dict[str, list[MessageRecord]],
     ) -> str:
+        """稳定的逐轮摘要在前，易变的 [动态数据] 放到消息最末尾。"""
         lines: list[str] = []
         for run in old_runs:
             run_messages = by_run.get(run.id, [])
@@ -168,9 +185,10 @@ class ContextBuilder:
                 parts.append(f"回复: {_truncate(answer.content, 80)}")
             lines.append("- " + "；".join(parts))
 
-        key_lines = [self._todo_snapshot(session_id)]
-        key_lines.extend(self._recent_tool_snapshots(by_run))
-        return "\n".join(lines) + "\n[关键数据]\n" + "\n".join(key_lines)
+        # 易变数据集中放在末尾：最近 weather/search 结果，最后是待办快照
+        dynamic_lines = list(self._recent_tool_snapshots(by_run))
+        dynamic_lines.append(self._todo_snapshot(session_id))
+        return "\n".join(lines) + "\n[动态数据]\n" + "\n".join(dynamic_lines)
 
     def _todo_snapshot(self, session_id: str) -> str:
         todos = self._repo.list_todos(session_id)
@@ -180,7 +198,7 @@ class ContextBuilder:
         return "待办: " + "；".join(parts)
 
     def _recent_tool_snapshots(self, by_run: dict[str, list[MessageRecord]]) -> list[str]:
-        """保留最近一次 weather / search 工具结果，作为跨轮追问的关键数据。"""
+        """最近一次 weather / search 工具结果，作为跨轮追问的关键数据。"""
         snapshots: list[str] = []
         for tool_name, label in (("weather", "最近天气"), ("search", "最近检索")):
             candidates: list[MessageRecord] = []

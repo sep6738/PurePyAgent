@@ -1,4 +1,4 @@
-"""T10/T12：确定性压缩（窗口/预算触发、关键数据不丢）、长结果截断、trace/日志。"""
+"""T10/T12：检查点压缩（冻结摘要/前缀缓存友好/预算应急/关键数据不丢）、截断、trace/日志。"""
 
 from __future__ import annotations
 
@@ -53,41 +53,67 @@ def _add_history_run(repo, sid, run_id, user, tool_name, tool_text, answer):
     return am
 
 
-def test_compression_window_keeps_key_todo_data(tmp_path):
+def test_checkpoint_compression_freezes_summary_and_keeps_prefix(tmp_path):
+    """第 6 轮压缩一次；第 7 轮复用同一冻结摘要，前缀与第 6 轮完全一致（缓存可连续命中）。"""
     init_db(tmp_path / "c.db")
     repo = Repo(tmp_path / "c.db")
     session = repo.create_session("压缩测试")
-    for idx, (run_id, user) in enumerate(
-        [("r1", "第一问：查天气"), ("r2", "第二问：算 1+1"), ("r3", "第三问：查天气"), ("r4", "第四问：记待办")]
-    ):
-        _add_history_run(repo, session.id, run_id, user, "weather", "晴 25℃", f"回复{idx + 1}")
+    for idx in range(1, 7):
+        _add_history_run(
+            repo,
+            session.id,
+            f"r{idx}",
+            f"第{idx}问",
+            "weather" if idx % 2 else "calculator",
+            "晴 25℃" if idx % 2 else "7",
+            f"回复{idx}",
+        )
     todo = repo.add_todo(session.id, "买牛奶")
 
-    cfg = _cfg({"context_keep_turns": 2, "context_token_budget": 1_000_000})
+    cfg = _cfg(
+        {
+            "context_compress_start_turns": 6,
+            "context_compress_interval": 6,
+            "context_token_budget": 1_000_000,
+        }
+    )
     builder = ContextBuilder(repo, cfg, TextProtocolEngine())
-    payload = builder.build(session.id, [], run_id="r4")
 
-    assert payload.compressed is True
-    assert payload.messages[0]["role"] == "system"
-    summary = payload.messages[1]["content"]
-    assert summary.startswith("[历史摘要]")
-    assert "[关键数据]" in summary
-    assert f"#{todo.id} 买牛奶" in summary  # 压缩后追问不丢 todo_id
-    assert "第一问" in summary  # 旧轮进摘要
+    # 第 6 轮：检查点压缩（摘要覆盖 1~5 轮，第 6 轮原文保留）
+    p6 = builder.build(session.id, [], run_id="r6")
+    assert p6.compressed is True
+    assert p6.messages[0]["role"] == "system"
+    summary6 = p6.messages[1]["content"]
+    assert summary6.startswith("[历史摘要]")
+    assert "[动态数据]" in summary6
+    assert f"#{todo.id} 买牛奶" in summary6  # 关键数据保留 todo_id
+    # 易变数据在消息末尾：待办行必须位于稳定摘要行之后
+    assert summary6.index("待办") > summary6.index("用户:")
+    raw6 = {m.get("content", "") for m in p6.messages[2:]}
+    assert "第6问" in raw6
+    assert "第1问" not in raw6
 
-    kept_contents = {m.get("content", "") for m in payload.messages[2:]}
-    assert "第三问：查天气" in kept_contents  # 最近 2 轮完整保留
-    assert "第四问：记待办" in kept_contents
-    assert "第一问：查天气" not in kept_contents  # 旧轮不重复出现
-    assert "第二问：算 1+1" not in kept_contents
+    # 第 7 轮：非检查点，复用冻结摘要；前缀 = 第 6 轮完整上下文 + 追加新轮
+    _add_history_run(repo, session.id, "r7", "第7问", "weather", "晴 25℃", "回复7")
+    p7 = builder.build(session.id, [], run_id="r7")
+    assert p7.compressed is True
+    assert p7.messages[1]["content"] == summary6  # 摘要完全冻结
+    assert p6.messages == p7.messages[: len(p6.messages)]  # 前缀逐 token 不变
+    assert "第7问" in {m.get("content", "") for m in p7.messages}
 
+    # 全量上下文估算高于压缩后
     full = [{"role": "system", "content": builder._engine.system_prompt([])}] + [
         builder._engine.map_message(m) for m in repo.list_messages(session.id)[0]
     ]
-    assert payload.estimated_tokens < estimate_tokens(full)
+    assert p7.estimated_tokens < estimate_tokens(full)
+
+    # 只有一个生效的摘要行（旧摘要被替换而非追加）
+    summaries = [m for m in repo.list_messages(session.id)[0] if m.role == "summary"]
+    assert len(summaries) == 1
 
 
 def test_compression_triggered_by_token_budget(tmp_path):
+    """轮数未到检查点时，token 预算超限做应急压缩（安全兜底，允许断一次缓存）。"""
     init_db(tmp_path / "c.db")
     repo = Repo(tmp_path / "c.db")
     session = repo.create_session()
@@ -96,12 +122,22 @@ def test_compression_triggered_by_token_budget(tmp_path):
             repo, session.id, f"r{idx + 1}", f"第{idx + 1}个普通问题", "weather", "晴", "好的"
         )
 
-    cfg = _cfg({"context_keep_turns": 10, "context_token_budget": 100})
+    cfg = _cfg(
+        {
+            "context_compress_start_turns": 100,
+            "context_compress_interval": 6,
+            "context_token_budget": 100,
+        }
+    )
     payload = ContextBuilder(repo, cfg, TextProtocolEngine()).build(session.id, [], run_id="r3")
     assert payload.compressed is True
-    assert "[历史摘要]" in payload.messages[1]["content"]
-    # 最旧的轮次被折叠，最近一轮保留
-    assert "第3个普通问题" in {m.get("content") for m in payload.messages}
+    summary = payload.messages[1]["content"]
+    assert summary.startswith("[历史摘要]")
+    assert "第1个普通问题" in summary  # 最旧轮折叠进摘要
+    raw_contents = {m.get("content") for m in payload.messages[2:]}
+    assert "第3个普通问题" in raw_contents  # 当前轮保留
+    summary_row = repo.latest_summary_message(session.id)
+    assert summary_row.meta["reason"] == "budget"
 
 
 def test_tool_result_truncation(tmp_path):
@@ -139,7 +175,7 @@ def test_compression_trace_event(tmp_path):
 
     registry = ToolRegistry()
     registry.register(TodoTool())
-    cfg = _cfg({"context_keep_turns": 1})
+    cfg = _cfg({"context_compress_start_turns": 2, "context_compress_interval": 100})
     loop = AgentLoop(
         repo,
         registry,

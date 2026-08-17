@@ -141,11 +141,13 @@ def test_build_adapter_openai_and_custom(monkeypatch):
 def test_config_env_overrides(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_PORT", "9000")
     monkeypatch.setenv("MAX_TOOL_ROUNDS_PER_RUN", "3")
-    monkeypatch.setenv("CONTEXT_KEEP_TURNS", "2")
+    monkeypatch.setenv("CONTEXT_COMPRESS_START_TURNS", "4")
+    monkeypatch.setenv("CONTEXT_COMPRESS_INTERVAL", "8")
     monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
     monkeypatch.setenv("DB_PATH", str(tmp_path / "x.db"))
     cfg = load_config()
     assert cfg.server.port == 9000
     assert cfg.agent.max_tool_rounds_per_run == 3
-    assert cfg.agent.context_keep_turns == 2
+    assert cfg.agent.context_compress_start_turns == 4
+    assert cfg.agent.context_compress_interval == 8
     assert cfg.storage.db_path == tmp_path / "x.db"

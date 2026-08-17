@@ -138,10 +138,9 @@ def test_e5_search_tool_real_call(client):
 
 
 def test_e6_long_conversation_compression_real(tmp_path):
-    """真实长对话：6 轮记待办 + 追问，窗口压缩（keep=3）后仍能记住最早的任务。"""
+    """真实长对话：6 轮记待办 + 追问，第 6 轮检查点压缩后仍能记住最早的任务。"""
     cfg = replace(
         load_config(),
-        agent=replace(load_config().agent, context_keep_turns=3),
         storage=replace(
             load_config().storage,
             db_path=tmp_path / "e2e-long.db",
@@ -152,9 +151,10 @@ def test_e6_long_conversation_compression_real(tmp_path):
     client = app.test_client()
     sid = _create_session(client, "E6 长对话压缩")
 
+    last_body = None
     for i in range(1, 7):
-        body = _send(client, sid, f"帮我记一个待办：任务{i}")
-        assert body["status"] == "completed", f"第{i}轮失败: {body}"
+        last_body = _send(client, sid, f"帮我记一个待办：任务{i}")
+        assert last_body["status"] == "completed", f"第{i}轮失败: {last_body}"
 
     todos = _todos(client, sid)
     assert len(todos) == 6, todos
@@ -163,7 +163,9 @@ def test_e6_long_conversation_compression_real(tmp_path):
     assert follow["status"] == "completed", follow
     assert "任务1" in follow["final_answer"], follow["final_answer"]
 
-    trace = client.get(f"/api/v1/runs/{follow['run_id']}").get_json()["trace"]
+    # 第 6 轮（检查点轮）应发生压缩，且压缩后 token 下降
+    trace = client.get(f"/api/v1/runs/{last_body['run_id']}").get_json()["trace"]
     compression_events = [t for t in trace if t["event"] == "compression"]
-    assert compression_events, "长对话追问轮应触发上下文压缩"
+    assert compression_events, "第 6 轮检查点应触发上下文压缩"
+    assert compression_events[0]["detail"]["reason"] == "checkpoint"
     assert compression_events[0]["detail"]["before_tokens"] > compression_events[0]["detail"]["after_tokens"]

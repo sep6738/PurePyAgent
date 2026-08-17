@@ -38,7 +38,10 @@ class LLMConfig:
 @dataclass(frozen=True)
 class AgentConfig:
     max_tool_rounds_per_run: int = 5
-    context_keep_turns: int = 6
+    # 缓存友好的检查点压缩：从第 N 轮开始，之后每 M 轮压缩一次；
+    # 检查点之间复用冻结的历史摘要，前缀不变，prompt 缓存可连续命中。
+    context_compress_start_turns: int = 6
+    context_compress_interval: int = 6
     context_token_budget: int = 8000
     tool_result_max_chars: int = 2000
     tool_timeout_seconds: float = 10.0
@@ -118,8 +121,19 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         max_tool_rounds_per_run=int(
             _env("MAX_TOOL_ROUNDS_PER_RUN", agent.get("max_tool_rounds_per_run", 5), int)
         ),
-        context_keep_turns=int(
-            _env("CONTEXT_KEEP_TURNS", agent.get("context_keep_turns", 6), int)
+        context_compress_start_turns=int(
+            _env(
+                "CONTEXT_COMPRESS_START_TURNS",
+                agent.get("context_compress_start_turns", 6),
+                int,
+            )
+        ),
+        context_compress_interval=int(
+            _env(
+                "CONTEXT_COMPRESS_INTERVAL",
+                agent.get("context_compress_interval", 6),
+                int,
+            )
         ),
         context_token_budget=int(
             _env("CONTEXT_TOKEN_BUDGET", agent.get("context_token_budget", 8000), int)
