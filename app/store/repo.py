@@ -1,4 +1,4 @@
-"""SQLite DAO：sessions / messages / runs / tool_calls / todos / trace_events。
+﻿"""SQLite DAO：sessions / messages / runs / tool_calls / todos / trace_events。
 
 约定：Repo 方法对"查询单个不存在"抛领域异常；批量查询返回 (items, total)。
 """
@@ -230,6 +230,25 @@ class Repo:
                 (session_id, limit, offset),
             ).fetchall()
         return [self._msg(r) for r in rows], total
+
+    def latest_summary_message(self, session_id: str) -> MessageRecord | None:
+        """当前生效（最新一次压缩产生）的历史摘要消息；无压缩时返回 None。"""
+        with closing(self._open()) as conn:
+            row = conn.execute(
+                "SELECT id, session_id, run_id, seq, role, content, name, meta_json, created_at "
+                "FROM messages WHERE session_id=? AND role='summary' "
+                "ORDER BY seq DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        return self._msg(row) if row else None
+
+    def delete_summary_messages(self, session_id: str) -> None:
+        """压缩检查点：替换为新的冻结摘要（旧摘要删除，原始历史消息保留）。"""
+        with closing(self._open()) as conn:
+            conn.execute(
+                "DELETE FROM messages WHERE session_id=? AND role='summary'", (session_id,)
+            )
+            conn.commit()
 
     # ---------- runs ----------
 

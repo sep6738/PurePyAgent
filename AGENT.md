@@ -1,4 +1,4 @@
-# AGENT.md — 项目开发自导指南（浓缩版）
+﻿# AGENT.md — 项目开发自导指南（浓缩版）
 
 > 本文件是编码期间的自我指导。完整设计以 `docs/design.md`（v0.3 定稿）为准，API 契约以 `docs/API.md` 为准。冲突时以设计文档为准。
 
@@ -50,8 +50,8 @@
 - **状态机**：`IDLE → REASONING → (TOOL_EXECUTING → REASONING)* → RESPONDED`；一次用户消息 = 一个 `run`；`rounds` = 工具执行次数，上限 `agent.max_tool_rounds_per_run`（默认 5）。
 - **工具执行链**：name 校验 → JSON Schema 校验 → 执行（超时保护）→ 异常捕获；任何失败包装为 `ToolResult{ok:false, error}` **回灌给 LLM**，绝不直接抛给用户。
 - **解析容错链**：THOUGHT/TOOL/ANSWER 分块解析 → 坏格式回灌重试 1 次 → 仍失败降级：原文当 ANSWER 返回（trace 标 `parse_fallback`）。TOOL 与 ANSWER 并存时优先 TOOL。
-- **Context 组装**：system（角色 + 协议 + 工具 schema，永不裁剪）+ 历史摘要 + 最近 `context_keep_turns`（6）轮完整历史 + 最新用户消息。
-- **基础压缩（确定性）**：超 token 预算（8000）或超窗口轮数时，旧轮折叠为"历史摘要 + 关键数据（todo 快照、最近 weather/search 结果）"；单条工具结果超 `tool_result_max_chars`（2000）截断。压缩后追问不得丢关键信息（如 todo_id）。
+- **Context 组装（缓存友好）**：system（角色 + 协议 + 工具 schema，永不裁剪）+ **冻结的历史摘要** + 检查点之后的原始轮次。
+- **检查点压缩（确定性）**：从 `context_compress_start_turns`（6）轮起，每 `context_compress_interval`（6）轮压缩一次；检查点之间复用同一条冻结摘要，**前缀不变、prompt 缓存连续命中**，只有检查点轮断一次。摘要内稳定旧对话在前，易变 `[动态数据]`（最近天气/检索、待办快照）在消息最末尾；token 预算（8000）超限才做应急压缩。单条工具结果超 `tool_result_max_chars`（2000）截断；压缩后追问不得丢关键信息（如 todo_id）。
 - **Session**：`session_id`（UUID）唯一维度；per-session 锁串行化同会话写入；删除会话级联删除全部关联数据；SQLite 持久化，重启不丢。
 - **可观测**：运行日志 JSON lines 到 `logs/agent.log`（禁记 API key）；trace 事件写 SQLite，`GET /runs/{run_id}` 可完整回放。
 - **配置优先级**：`config.toml` 默认 < 环境变量覆盖；参数均可调，改配置不须改代码。
@@ -79,7 +79,7 @@ PurePyAgent/
 ```
 
 - 启动：`uv run flask run --host 127.0.0.1 --port 8000`（自动发现根目录 wsgi.py）
-- 测试：`uv run pytest`；集成测试必须用 MockLLM + 临时 SQLite，全程离线可跑
+- 测试：`uv run pytest`（默认离线，MockLLM）；真实 DeepSeek e2e 用 `uv run pytest -m e2e -v`（需环境变量 `DEEPSEEK_API_KEY`，未设置自动 skip）
 - Git：`main`（文本协议）与 `feature/native-function-calling`；提交规范 `feat/fix/docs/test/refactor/chore: 摘要`
 
 ## 7. API 契约速记（`/api/v1`，端口 8000，无鉴权）

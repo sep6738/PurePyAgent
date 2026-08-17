@@ -11,8 +11,9 @@ llm_temperature = 0.0
 
 [agent]
 max_tool_rounds_per_run = 5                            # 单请求工具循环上限
-context_keep_turns = 6                                 # 完整保留最近轮数
-context_token_budget = 8000                            # 压缩触发预算（估算 token）
+context_compress_start_turns = 6                       # 从第 6 轮开始压缩（检查点）
+context_compress_interval = 6                          # 之后每 6 轮压缩一次
+context_token_budget = 8000                            # 超预算时的应急压缩（估算 token）
 tool_result_max_chars = 2000                           # 工具结果截断阈值
 tool_timeout_seconds = 10                              # 单次工具执行超时
 

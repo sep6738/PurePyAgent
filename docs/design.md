@@ -1,4 +1,4 @@
-# PurePyAgent 设计文档（v0.3，已定稿）
+﻿# PurePyAgent 设计文档（v0.3，已定稿）
 
 > 项目：从零实现一个最小可用 Agent
 > 本文档为纯后端实现的系统设计定稿版，后续编码以本文档为准。
@@ -66,9 +66,9 @@
 | R2.3 | 注册机制（名称/描述/Schema） | ToolRegistry §5.2 | 注册、重复注册、未注册调用测试 |
 | R2.4 | LLM 输出解析（思考/工具调用/最终答案） | OutputParser §5.5 | 解析单测覆盖全部形态与坏例 |
 | R2.5 | 多窗口独立 session、随时续聊 | SessionManager + SQLite §5.7 | 双窗口交替对话隔离测试 |
-| R2.6 | context 最大轮次限制 | `max_tool_rounds_per_run` + 历史窗口 §5.8 | 小参数值下强制终止测试 |
-| R2.7 | 记住状态、支持追问（纯对话/带工具） | 历史窗口 + 摘要 + todo 持久化 §5.8 | 追问用例矩阵 §8 |
-| R2.8 | 基础压缩 | 滑动窗口 + 确定性摘要 + 长结果截断 §5.8 | 压缩触发与信息不丢测试 |
+| R2.6 | context 最大轮次限制 | `max_tool_rounds_per_run` + 检查点压缩 §5.8 | 小参数值下强制终止测试 |
+| R2.7 | 记住状态、支持追问（纯对话/带工具） | 冻结摘要 + 尾部原始轮次 + todo 持久化 §5.8 | 追问用例矩阵 §8 |
+| R2.8 | 基础压缩 | 检查点式确定性摘要 + 应急预算压缩 + 长结果截断 §5.8 | 压缩触发、前缀稳定与信息不丢测试 |
 | R2.9 | 基本异常处理 | 统一错误模型与降级链 §5.9 | 异常路径测试 |
 | R2.10 | 工具 trace / 执行日志 | trace 表 + 结构化日志 §5.10 | trace 事件序列回放断言 |
 | R3 | 测试用例构建 | §8 | 全部用例可通过 `uv run pytest` |
@@ -287,7 +287,7 @@ ANSWER: <给用户的最终回答>
 4. 两者同时出现 → **优先 TOOL**（视为"说明 + 调用"，结果回灌后继续 loop）；
 5. 无法解析 → 回灌一条"格式错误 + 原文"消息，重试 1 次；仍失败 → **降级**：原文视为 ANSWER 直接返回，trace 标记 `parse_fallback`。
 
-**思考过程的使用：** 存入消息 `meta.thought`，进入 trace；历史窗口内的 THOUGHT 保留，压缩后丢弃（省 token，不影响正确性）。
+**思考过程的使用：** 存入消息 `meta.thought`，进入 trace；检查点摘要内的 THOUGHT 被丢弃（省 token，不影响正确性）。
 
 ### 5.6 原生 function calling（独立 git 分支）
 
@@ -325,16 +325,16 @@ AgentLoop、Registry、Session、Context、存储、API 在分支间**零改动*
 - session1 的 `/messages` 与 `/todos` 只含窗口 1 内容；
 - session2 续写周报时上下文完整，且看不到 session1 的待办。
 
-### 5.8 Context 构建与基础压缩（确定性，已确认）
+### 5.8 Context 构建与基础压缩（确定性，缓存友好）
 
 **Context 组成（优先级从高到低）：**
 
 | 内容 | 来源 | 处理 |
 |---|---|---|
 | System：角色 + 输出协议（主分支）+ 工具 schema | 每次动态生成 | 永不裁剪 |
-| 历史摘要 | 压缩产生 | 1~2 条 `summary` 消息，置于历史最前 |
-| 最近 `context_keep_turns`（默认 6）轮完整历史 | SQLite | 原样保留 |
-| 最新用户消息 | 请求 | 永远完整 |
+| 冻结的历史摘要（`role=summary` 消息） | 检查点压缩产生，落 SQLite | 检查点之间复用同一行，**内容不变** |
+| 检查点之后的原始轮次 | SQLite | 只在末尾追加 |
+| 最新用户消息 | 请求 | 永远完整，位于末尾 |
 
 **单轮在 OpenAI 消息中的形态（主分支）：**
 
@@ -345,28 +345,34 @@ user:        "[工具结果] weather({'city':'北京'}) => 晴, 25℃"   # role=
 assistant:   "THOUGHT: ...\nANSWER: 北京今天晴，25℃。"
 ```
 
-**限制与压缩参数（全部在 config.toml，可调整）：**
+**检查点压缩（缓存友好）：**
 
 | 配置键 | 默认 | 语义 |
 |---|---|---|
 | `agent.max_tool_rounds_per_run` | 5 | 单次请求内部工具循环硬上限 |
-| `agent.context_keep_turns` | 6 | 完整保留的最近轮数 |
-| `agent.context_token_budget` | 8000 | 估算 token（字符数/4）预算 |
+| `agent.context_compress_start_turns` | 6 | 从第 6 轮开始压缩（首个检查点） |
+| `agent.context_compress_interval` | 6 | 之后每 6 轮压缩一次 |
+| `agent.context_token_budget` | 8000 | 超预算时的应急压缩（估算 token，字符数/4） |
 | `agent.tool_result_max_chars` | 2000 | 单条工具结果最大长度（头尾截断） |
 
-压缩触发：估算 token 超预算 **或** 历史轮数 > `context_keep_turns`。
-压缩方式（确定性，**不额外调用 LLM**，已确认）：
+压缩规则（确定性，**不额外调用 LLM**）：
 
-1. 窗口之外的旧轮折叠为一条"历史摘要"：
+1. **只攒不压**：检查点之间的轮次不重新压缩，只把新轮次追加在冻结摘要之后——前缀逐 token 不变，prompt 缓存连续命中；
+2. **检查点轮**（第 6、12、18… 轮）把当前轮之前的所有轮次折叠成一条新的冻结摘要（旧摘要行替换删除），当前轮原文保留——缓存只在这一轮断一次；
+3. 摘要内部按稳定性排序：**前面是稳定的逐轮旧对话摘要，最末尾才是易变的 `[动态数据]`**（最近天气/检索、待办快照）：
+
    ```
    [历史摘要]
-   1. 用户问"北京天气"，调用 weather，结果为晴 25℃，已回复。
-   2. 用户要求记待办，创建 todo#3「买牛奶」。
-   [关键数据]
+   - 用户: "北京天气"；调用 weather: 晴 25℃；回复: "北京晴..."
+   - 用户: "记待办"；调用 todo: todo#3 买牛奶；回复: "已记录"
+   [动态数据]
+   最近天气: 晴 25℃
    待办: todo#3 买牛奶(pending)；todo#4 写周报(pending)
    ```
-2. 关键数据（todo 快照、最近一次 search/weather 结果摘要）从数据库直接生成，保证**压缩后追问不丢信息**；
-3. 超长工具结果截断，保留头尾并标注 `...（已截断）`。
+
+4. 动态数据在检查点时快照并冻结；检查点之间待办的增删改出现在尾部原始轮次中，不影响前缀；
+5. token 预算超限时做**应急压缩**（立即生成新摘要，允许断一次缓存，安全兜底）；
+6. 超长工具结果截断，保留头尾并标注 `...（已截断）`；压缩后追问不得丢关键信息（如 todo_id）。
 
 ### 5.9 异常处理与错误模型
 
@@ -425,8 +431,9 @@ llm_temperature = 0.0
 
 [agent]
 max_tool_rounds_per_run = 5                            # 单请求工具循环上限
-context_keep_turns = 6                                 # 完整保留最近轮数
-context_token_budget = 8000                            # 压缩触发预算（估算 token）
+context_compress_start_turns = 6                       # 从第 6 轮开始压缩（检查点）
+context_compress_interval = 6                          # 之后每 6 轮压缩一次
+context_token_budget = 8000                            # 超预算时的应急压缩（估算 token）
 tool_result_max_chars = 2000                           # 工具结果截断阈值
 tool_timeout_seconds = 10                              # 单次工具执行超时
 
@@ -444,7 +451,7 @@ log_level = "INFO"
 | `AGENT_HOST` / `AGENT_PORT` | `server.host` / `server.port` |
 | `LLM_PROVIDER` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | `llm.*`（模型默认固定 `deepseek-v4-flash`） |
 | `LLM_TIMEOUT_SECONDS` / `LLM_TEMPERATURE` | `llm.*` |
-| `MAX_TOOL_ROUNDS_PER_RUN` / `CONTEXT_KEEP_TURNS` / `CONTEXT_TOKEN_BUDGET` / `TOOL_RESULT_MAX_CHARS` / `TOOL_TIMEOUT_SECONDS` | `agent.*` |
+| `MAX_TOOL_ROUNDS_PER_RUN` / `CONTEXT_COMPRESS_START_TURNS` / `CONTEXT_COMPRESS_INTERVAL` / `CONTEXT_TOKEN_BUDGET` / `TOOL_RESULT_MAX_CHARS` / `TOOL_TIMEOUT_SECONDS` | `agent.*` |
 | `DB_PATH` / `LOG_LEVEL` / `LOG_FILE` | `storage.*` |
 
 ---
@@ -701,7 +708,7 @@ curl "http://127.0.0.1:8000/api/v1/sessions/{session_id}/messages?limit=20&offse
 | T7 | session 隔离 | 创建 session1/2 交替对话：messages/todos 互不污染；删除 session1 不影响 session2；重启后历史仍在（SQLite 持久化） |
 | T8 | 续聊与追问 | ① 纯对话追问："那上海呢？"（前文查过北京）断言历史被携带；② 带工具追问："把刚才的待办改成明天"（todo#7 update 成功） |
 | T9 | 轮次上限 | 环境变量覆盖 `MAX_TOOL_ROUNDS_PER_RUN=2` + 持续 TOOL：run 状态 `max_rounds_reached`，不死循环 |
-| T10 | 基础压缩 | 构造超窗口历史：断言产生 summary 消息、估算 token 下降、压缩后追问"我的待办有什么"仍正确（关键数据不丢） |
+| T10 | 基础压缩 | 12 轮长对话：断言第 6/12 轮检查点各压缩一次、第 7~11 轮前缀逐轮不变（缓存连续命中）、压缩后追问"我的待办有什么"仍正确（关键数据不丢） |
 | T11 | 异常处理 | LLM 超时/5xx → 502 且会话可续；工具 handler 抛异常 → ToolResult 回灌；解析失败重试后降级 |
 | T12 | trace/日志 | 完整 run 的 trace 事件序列与顺序断言；日志文件包含对应 run_id |
 | T13 | API 契约 | 全部端点的请求/响应契约测试（对照 docs/API.md）+ curl 冒烟脚本 |
