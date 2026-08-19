@@ -21,6 +21,13 @@
 - 异常分层处理；工具调用 trace + JSON lines 运行日志
 - 手写 API 文档 `docs/API.md`
 
+## 核心提交的文件
+- session记录：dsh-session-session-7292f3a3-132e-4569-bebd-06828c5fd188.zip
+- 演示视频：bandicam 2026-08-18 17-20-46-044.mp4
+- 题目回答：题目回答.txt
+- 测试用例：./test
+- 测试报告：./reports
+
 ## 快速开始
 
 ```bash
